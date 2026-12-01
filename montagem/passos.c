@@ -53,6 +53,10 @@ int primeiro_passo(FILE *fonte, Montagem *m) {
             continue;
         }
         tem_conteudo = 1;
+        if (d == DIR_INTUSE || d == DIR_INTDEF) {
+            if (!declarar_ligacao(m,l,d)) return 0;
+            continue;
+        }
         if (d == DIR_END || d == DIR_BASE || d == DIR_NOBASE || d == DIR_ORG) {
             if (*l->rotulo) return erro_montagem(m, "esta diretiva nao aceita rotulo");
         }
@@ -104,7 +108,7 @@ int primeiro_passo(FILE *fonte, Montagem *m) {
     }
     if (ferror(fonte)) return erro_montagem(m, "falha ao ler arquivo fonte");
     if (!terminou) return erro_montagem(m, "diretiva END ausente");
-    return 1;
+    return validar_exportados(m);
 }
 
 static void sem_espacos(char *destino, const char *origem) {
@@ -149,10 +153,10 @@ static int formato2(Montagem *m, const Linha *l, const Operacao *op, uint8_t *b)
 }
 
 static int formato34(Montagem *m, const Linha *l, const Operacao *op,
-                     int base_ativa, int32_t base, uint8_t *b) {
+                     int base_ativa, int32_t base, int base_relativa, uint8_t *b) {
     char args[ASM_OPERANDO], *p, *virgula;
     int32_t alvo, deslocamento;
-    int relativo, ni = 3;
+    int relativo, externo, ni = 3;
     unsigned flags = l->tamanho == 4 ? 1u : 0u, campo;
     /* Nao remover espacos internos: '1 2' nao pode virar o numero 12. */
     strcpy(args, l->operando); p = args;
@@ -171,9 +175,10 @@ static int formato34(Montagem *m, const Linha *l, const Operacao *op,
         if (ni != 3 || strcmp(indice, "X")) return erro_montagem(m, "indexacao exige operando simples seguido de ,X");
         flags |= 8;
     }
-    if (!avaliar(m, p, l->endereco, 10, &alvo, &relativo)) return 0;
-    if (alvo < 0 || alvo > 0xFFFFF) return erro_montagem(m, "operando fora de 0..0xFFFFF; use WORD para negativos");
-    if (l->tamanho == 4) campo = (unsigned)alvo;
+    if (!avaliar_ligacao(m,p,l->endereco,&alvo,&relativo,&externo)) return 0;
+    if (externo && l->tamanho!=4) return erro_montagem(m,"referencia externa exige formato 4 (+%s)",op->nome);
+    if (alvo < 0 || alvo > 0xFFFFF) return erro_montagem(m, "parcela local do endereco fora de 0..0xFFFFF; use WORD para diferencas negativas");
+    if (l->tamanho == 4) campo = (unsigned)alvo & 0xFFFFF;
     else if (ni == 1 && !relativo) {
         if (alvo > 4095) return erro_montagem(m, "constante imediata exige formato 4 (+%s)", op->nome);
         campo = (unsigned)alvo;
@@ -181,11 +186,13 @@ static int formato34(Montagem *m, const Linha *l, const Operacao *op,
         deslocamento = alvo - (int32_t)(l->endereco + 3);
         if (relativo && deslocamento >= -2048 && deslocamento <= 2047) {
             flags |= 2; campo = (unsigned)deslocamento & 0xFFF;
-        } else if (base_ativa && alvo >= base && alvo - base <= 4095) {
+        } else if (base_ativa && (!m->relocavel || relativo==base_relativa) && alvo >= base && alvo - base <= 4095) {
             flags |= 4; campo = (unsigned)(alvo - base);
         } else if (alvo <= 4095) campo = (unsigned)alvo;
         else return erro_montagem(m, "endereco nao alcancavel: use BASE ou +%s", op->nome);
     }
+    if ((l->tamanho==4 || !(flags & 6)) &&
+        !registrar_ajustes(m,p,l->endereco,l->endereco+1,l->tamanho==4?5u:3u)) return 0;
     b[0] = (uint8_t)(op->opcode | (unsigned)ni);
     if (l->tamanho == 4) {
         b[1] = (uint8_t)((flags << 4) | (campo >> 16));
@@ -198,7 +205,7 @@ static int formato34(Montagem *m, const Linha *l, const Operacao *op,
 
 int segundo_passo(Montagem *m) {
     unsigned i, j;
-    int base_ativa = 0, rel = 0;
+    int base_ativa = 0, base_relativa = 0, rel = 0, externo;
     int32_t base = 0, v;
     m->entrada = m->inicio;
     for (i = 0; i < m->nlinhas; ++i) {
@@ -212,7 +219,7 @@ int segundo_passo(Montagem *m) {
         case DIR_BASE:
             if (!avaliar(m, l->operando, l->endereco, 10, &base, &rel)) return 0;
             if (base < 0 || base > 0xFFFFF) return erro_montagem(m, "BASE fora do intervalo");
-            base_ativa = 1; break;
+            base_relativa=rel; base_ativa = 1; break;
         case DIR_NOBASE: base_ativa = 0; break;
         case DIR_END:
             if (*l->operando) {
@@ -225,7 +232,8 @@ int segundo_passo(Montagem *m) {
             if (!bytes_constante(m, l->operando, b, &n)) return 0;
             break;
         case DIR_WORD:
-            if (!avaliar(m, l->operando, l->endereco, 10, &v, &rel)) return 0;
+            if (!avaliar_ligacao(m,l->operando,l->endereco,&v,&rel,&externo) ||
+                !registrar_ajustes(m,l->operando,l->endereco,l->endereco,6)) return 0;
             if (v < -8388608 || v > 16777215) return erro_montagem(m, "WORD fora de 24 bits");
             b[0] = (uint8_t)((uint32_t)v >> 16); b[1] = (uint8_t)((uint32_t)v >> 8);
             b[2] = (uint8_t)v; n = 3; break;
@@ -234,7 +242,7 @@ int segundo_passo(Montagem *m) {
             if (!op) return erro_montagem(m, "instrucao desconhecida");
             if (op->formato == 2) {
                 if (!formato2(m, l, op, b)) return 0;
-            } else if (!formato34(m, l, op, base_ativa, base, b)) return 0;
+            } else if (!formato34(m, l, op, base_ativa, base, base_relativa, b)) return 0;
             n = l->tamanho;
             break;
         }
@@ -245,6 +253,7 @@ int segundo_passo(Montagem *m) {
         }
         m->bytes += n;
     }
+    if (m->relocavel && m->fim>m->inicio && m->entrada==m->inicio) return 1; /* dados ou reservas */
     if (!m->bytes) return erro_montagem(m, "programa nao gera codigo nem dados");
     /* Nao aceitar END apontando para dados ou para o meio de uma instrucao. */
     for (i = 0; i < m->nlinhas; ++i)
@@ -257,4 +266,10 @@ int montar(FILE *fonte, Montagem *m) {
     memset(m, 0, sizeof *m);
     strcpy(m->nome, "PROG");
     return primeiro_passo(fonte, m) && segundo_passo(m);
+}
+
+int montar_relocavel(FILE *fonte, Montagem *m) {
+    if (!fonte || !m) return 0;
+    memset(m,0,sizeof *m); m->relocavel=1; strcpy(m->nome,"PROG");
+    return primeiro_passo(fonte,m) && segundo_passo(m);
 }

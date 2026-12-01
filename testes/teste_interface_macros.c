@@ -14,25 +14,23 @@ static int ler_expandido(char *texto, size_t capacidade) {
     n = fread(texto,1,capacidade-1,f); texto[n] = 0;
     fclose(f); return 1;
 }
-int main(void) {
-    Maquina *m = sim_criar();
-    Montagem *montagem = calloc(1,sizeof *montagem);
+/* Executa as verificacoes; retorna cedo se uma pre-condicao falhar.
+ * A liberacao da maquina e do contexto fica a cargo de main. */
+static void verificar(Maquina *m, Montagem *montagem) {
     char erro[320], texto[16000], anterior[16000];
     uint8_t inicial[MEM_TAMANHO], memoria_anterior[MEM_TAMANHO];
     uint32_t pc_anterior, a_anterior;
     unsigned i, endereco_resultado = MEM_TAMANHO;
     FILE *f;
     int r = SIM_OK, ok;
-    CHECK(m && montagem,"alocacao");
-    if (!m || !montagem) { free(montagem); if (m) sim_destruir(m); return 1; }
     ok = programa_carregar(m,"exemplos/macros_aninhadas.asm",erro,sizeof erro);
     CHECK(ok==0,"interface carrega ASM com macros do grupo");
-    if (ok) { printf("Detalhe: %s\n",erro); goto fim; }
+    if (ok) { printf("Detalhe: %s\n",erro); return; }
     CHECK(ler_expandido(texto,sizeof texto),"gera MASMAPRG.ASM");
     /* Comentarios podem mencionar macros; montar verifica as linhas de codigo. */
     f=fopen("MASMAPRG.ASM","r");
     CHECK(f!=NULL,"abre fonte expandido");
-    if (!f) goto fim;
+    if (!f) return;
     ok=montar(f,montagem); fclose(f);
     CHECK(ok,"fonte expandido aceito pelo montador comum");
     CHECK(ok && !memcmp(m->mem,montagem->imagem,MEM_TAMANHO),"imagem da GUI corresponde ao expandido");
@@ -62,7 +60,13 @@ int main(void) {
     r=SIM_OK; for (i=0;i<100 && r==SIM_OK;++i) r=sim_passo(m,erro,sizeof erro);
     CHECK(r==SIM_FIM && m->A==8 && m->B==7,"OBJ continua executando");
     CHECK(ler_expandido(texto,sizeof texto) && !strcmp(anterior,texto),"carregar OBJ nao reescreve MASMAPRG.ASM");
-fim:
+}
+int main(void) {
+    Maquina *m = sim_criar();
+    Montagem *montagem = calloc(1,sizeof *montagem);
+    CHECK(m && montagem,"alocacao");
+    if (!m || !montagem) { free(montagem); if (m) sim_destruir(m); return 1; }
+    verificar(m, montagem);
     sim_destruir(m); free(montagem);
     printf("Interface/macros: %u verificacoes; %u falhas.\n",total,falhas);
     return falhas ? 1 : 0;

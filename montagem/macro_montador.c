@@ -24,8 +24,8 @@ static int publicar(void) {
 #endif
 }
 
-int montar_com_macros(const char *arquivoEntrada, Montagem *m,
-                      char *erro, size_t tamanhoErro) {
+static int montar_integrado(const char *arquivoEntrada, Montagem *m,
+                      char *erro, size_t tamanhoErro, int relocavel) {
     FILE *entrada, *saida;
     char detalhe[256] = "";
     int ok, falhaEntrada, falhaSaida;
@@ -63,7 +63,7 @@ int montar_com_macros(const char *arquivoEntrada, Montagem *m,
     entrada = fopen(EXPANDIDO, "r");
     if (!entrada)
         return falhar(m, erro, tamanhoErro, "Nao foi possivel reabrir MASMAPRG.ASM.");
-    ok = montar(entrada, m);
+    ok = relocavel ? montar_relocavel(entrada,m) : montar(entrada, m);
     /* Copiar antes de falhar(), pois a mensagem original pertence a m. */
     snprintf(detalhe, sizeof detalhe, "%s", m->erro);
     falhaEntrada = ferror(entrada);
@@ -74,4 +74,11 @@ int montar_com_macros(const char *arquivoEntrada, Montagem *m,
     if (falhaEntrada)
         return falhar(m, erro, tamanhoErro, "Falha de leitura de MASMAPRG.ASM.");
     return 1;
+}
+
+int montar_com_macros(const char *arquivo,Montagem *m,char *erro,size_t n) {
+    return montar_integrado(arquivo,m,erro,n,0);
+}
+int montar_com_macros_relocavel(const char *arquivo,Montagem *m,char *erro,size_t n) {
+    return montar_integrado(arquivo,m,erro,n,1);
 }

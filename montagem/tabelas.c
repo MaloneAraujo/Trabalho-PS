@@ -35,7 +35,7 @@ const Operacao *buscar_operacao(const char *nome) {
 
 Diretiva buscar_diretiva(const char *nome) {
     static const char *pot[] = {"", "START", "END", "BYTE", "WORD", "RESB",
-                               "RESW", "BASE", "NOBASE", "EQU", "ORG"};
+                               "RESW", "BASE", "NOBASE", "EQU", "ORG", "INTUSE", "INTDEF"};
     size_t i;
     for (i = 1; i < sizeof pot / sizeof pot[0]; ++i)
         if (!strcmp(nome, pot[i])) return (Diretiva)i;

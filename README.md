@@ -123,6 +123,24 @@ a substituicao de parametros. Os testes correspondentes ficam em
 `testes/teste_interface_macros.c`. O exemplo de definicoes e chamadas aninhadas
 esta em `exemplos/macros_aninhadas.asm`.
 
+## Ligador-relocador em duas passagens
+
+O montador tambem aceita `--relocavel` para gerar modulos no formato `SICXE-REL-1`
+com suporte as diretivas `SIMBOLO INTUSE` e `INTDEF SIMBOLO`, mantendo o
+processamento de macros antes da montagem. O executavel `ligador.exe` une
+modulos relocaveis em duas passagens a partir de um endereco de carga
+hexadecimal e produz um objeto absoluto `H/T/E` compativel com `simulador.exe`
+e `simulador-gui.exe`:
+
+```powershell
+.\montador.exe --relocavel exemplos\ligacao\principal.asm principal.rel
+.\montador.exe --relocavel exemplos\ligacao\rotina.asm rotina.rel
+.\ligador.exe --detalhado 0300 ligado.obj principal.rel rotina.rel
+.\simulador.exe ligado.obj
+```
+
+Veja detalhes completos de formato, regras e validacao em [LIGADOR.md](LIGADOR.md).
+
 ## Linguagem aceita
 
 Linhas: `[ROTULO] OPERACAO [OPERANDO]`. Rotulo pode terminar em `:`. Operacoes e

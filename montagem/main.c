@@ -7,15 +7,17 @@ int main(int argc, char **argv) {
     Montagem *m;
     FILE *objeto, *listagem = NULL;
     char erro[256];
-    int ok, fechou;
+    int ok, fechou, relocavel=0;
+    if (argc>1 && !strcmp(argv[1],"--relocavel")) {relocavel=1; ++argv; --argc;}
     if (argc < 3 || argc > 4) {
-        fprintf(stderr, "Uso: %s entrada.asm saida.obj [saida.lst]\n", argv[0]);
+        fprintf(stderr, "Uso: montador [--relocavel] entrada.asm saida.obj [saida.lst]\n");
         fprintf(stderr, "Por seguranca, arquivos existentes nao sao sobrescritos.\n");
         return 2;
     }
     m = calloc(1, sizeof *m);
     if (!m) { fprintf(stderr, "Memoria insuficiente\n"); return 1; }
-    ok = montar_com_macros(argv[1], m, erro, sizeof erro);
+    ok = relocavel ? montar_com_macros_relocavel(argv[1],m,erro,sizeof erro)
+                   : montar_com_macros(argv[1], m, erro, sizeof erro);
     if (!ok) { fprintf(stderr, "%s\n", erro); free(m); return 1; }
     /* Modo exclusivo C11 protege entrada, saidas anteriores e caminhos iguais. */
     objeto = fopen(argv[2], "wx");

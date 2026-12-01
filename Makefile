@@ -14,15 +14,21 @@ endif
 
 NUCLEO = memoria.c decodificador.c Aritimetica.c instrucoes_movimentacao_desvios.c sim_real.c
 CABECALHOS = sicxe_config.h sicxe.h memoria.h decodificador.h Aritimetica.h instrucoes_movimentacao_desvios.h
-MONTADOR = montagem/parser.c montagem/tabelas.c montagem/passos.c montagem/objeto.c
+MONTADOR = montagem/parser.c montagem/tabelas.c montagem/passos.c montagem/objeto.c montagem/ligacao.c
 MACROS = montagem/macros.c montagem/macros_parser.c montagem/macros_definicao.c montagem/macros_tabela.c montagem/macros_expansao.c
 MONTADOR += $(MACROS) montagem/macro_montador.c
 ASM_HEADERS = montagem/montador.h montagem/interno.h montagem/macros.h montagem/macros_interno.h montagem/macros_parser.h sicxe_config.h
 
 .PHONY: all terminal teste executar interface clean
 all: terminal interface
-terminal: simulador$(EXE) montador$(EXE)
+terminal: simulador$(EXE) montador$(EXE) ligador$(EXE)
 interface: simulador-gui$(EXE)
+
+ligador$(EXE): ligacao/main.c ligacao/ligador.c ligacao/ligador.h montagem/montador.h sicxe_config.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ ligacao/main.c ligacao/ligador.c
+
+teste_ligador$(EXE): testes/teste_ligador.c ligacao/ligador.c ligacao/ligador.h $(MONTADOR) $(ASM_HEADERS) $(NUCLEO) $(CABECALHOS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ testes/teste_ligador.c ligacao/ligador.c $(MONTADOR) $(NUCLEO) $(LDLIBS)
 
 simulador-gui$(EXE): main.c memview.c memview.h programa.c programa.h $(NUCLEO) $(CABECALHOS) $(MONTADOR) $(ASM_HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(GUI_CFLAGS) -o $@ main.c memview.c programa.c $(NUCLEO) $(MONTADOR) $(GUI_LIBS) $(LDLIBS)
@@ -63,7 +69,7 @@ teste_macros$(EXE): testes/teste_macros.c montagem/macros_parser.c montagem/macr
 teste_interface_macros$(EXE): testes/teste_interface_macros.c programa.c programa.h $(MONTADOR) $(ASM_HEADERS) $(NUCLEO) $(CABECALHOS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ testes/teste_interface_macros.c programa.c $(MONTADOR) $(NUCLEO) $(LDLIBS)
 
-teste: teste_sim_real$(EXE) teste_integracao$(EXE) teste_instrucoes$(EXE) teste_montador$(EXE) teste_programa$(EXE) teste_macros_parser$(EXE) teste_macros_tabela$(EXE) teste_expansao$(EXE) teste_macros$(EXE) teste_interface_macros$(EXE)
+teste: teste_sim_real$(EXE) teste_integracao$(EXE) teste_instrucoes$(EXE) teste_montador$(EXE) teste_programa$(EXE) teste_macros_parser$(EXE) teste_macros_tabela$(EXE) teste_expansao$(EXE) teste_macros$(EXE) teste_interface_macros$(EXE) teste_ligador$(EXE)
 	./teste_sim_real$(EXE) exemplo.obj
 	./teste_integracao$(EXE)
 	./teste_instrucoes$(EXE)
@@ -74,9 +80,10 @@ teste: teste_sim_real$(EXE) teste_integracao$(EXE) teste_instrucoes$(EXE) teste_
 	./teste_expansao$(EXE)
 	./teste_macros$(EXE)
 	./teste_interface_macros$(EXE)
+	./teste_ligador$(EXE)
 
 executar: simulador$(EXE)
 	./simulador$(EXE) exemplo.obj
 
 clean:
-	rm -f simulador$(EXE) simulador-gui$(EXE) montador$(EXE) teste_programa$(EXE) teste_montador$(EXE) teste_sim_real$(EXE) teste_integracao$(EXE) teste_instrucoes$(EXE) teste_macros_parser$(EXE) teste_macros_tabela$(EXE) teste_expansao$(EXE) teste_macros$(EXE) teste_interface_macros$(EXE)
+	rm -f ligador$(EXE) teste_ligador$(EXE) simulador$(EXE) simulador-gui$(EXE) montador$(EXE) teste_programa$(EXE) teste_montador$(EXE) teste_sim_real$(EXE) teste_integracao$(EXE) teste_instrucoes$(EXE) teste_macros_parser$(EXE) teste_macros_tabela$(EXE) teste_expansao$(EXE) teste_macros$(EXE) teste_interface_macros$(EXE)

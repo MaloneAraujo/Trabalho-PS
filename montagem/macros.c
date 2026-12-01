@@ -246,53 +246,61 @@ static int chamada(McContexto *c, FILE *saida, const char *texto,
     return 1;
 }
 
+/* Passagem unica sobre a entrada. Retorna 1 em sucesso e 0 no primeiro erro;
+ * a liberacao dos recursos fica a cargo de processar_macros. */
+static int processar_linhas(McContexto *c, Definicao *d, MacroPrototipo **prototipos,
+                            MacroLinhaInfo *info, MacroPrototipo *p,
+                            FILE *entrada, FILE *saida) {
+    char linha[MC_TEXTO], convertida[MC_TEXTO], detalhe[256];
+    int r;
+    if (!entrada || !saida || entrada == saida) return mc_erro(c, "arquivos de entrada/saida invalidos");
+    while ((r = proxima(c, entrada, linha)) > 0) {
+        if (!macro_analisar_linha(linha, info, detalhe, sizeof detalhe)) return mc_erro(c, "%s", detalhe);
+        if (d->espera_prototipo) {
+            if (info->tipo == MACRO_LINHA_VAZIA || info->tipo == MACRO_LINHA_COMENTARIO) continue;
+            if (info->tipo != MACRO_LINHA_NORMAL || !macro_analisar_prototipo_v2(linha, p, detalhe, sizeof detalhe))
+                return mc_erro(c, "prototipo V2 invalido");
+            if (d->profundidade && !guardar(c, d, linha)) return 0;
+            if (!registrar(c, d, p, prototipos)) return 0;
+            d->espera_prototipo = 0;
+        } else if (info->tipo == MACRO_LINHA_DELIMITADOR_V2) {
+            if (d->profundidade && !guardar(c, d, linha)) return 0;
+            d->espera_prototipo = 1;
+        } else if (info->tipo == MACRO_LINHA_DEFINICAO_V1) {
+            if (d->profundidade && !guardar(c, d, linha)) return 0;
+            if (!registrar(c, d, &info->prototipo, prototipos)) return 0;
+        } else if (info->tipo == MACRO_LINHA_FIM_DEFINICAO) {
+            if (!d->profundidade) return mc_erro(c, "MCEND sem MCDEFN");
+            if (d->profundidade > 1 && !guardar(c, d, linha)) return 0;
+            desempilhar_nivel(&d->ctx_def);
+            --d->profundidade;
+        } else if (d->profundidade) {
+            if (!codificar(c, d, linha, convertida) || !guardar(c, d, convertida)) return 0;
+        } else if (info->tipo == MACRO_LINHA_VAZIA || info->tipo == MACRO_LINHA_COMENTARIO) {
+            if (!emitir(c, saida, linha)) return 0;
+        } else if (!chamada(c, saida, linha, info, prototipos)) return 0;
+    }
+    if (r < 0) return 0;
+    if (d->profundidade || d->espera_prototipo) return mc_erro(c, "definicao incompleta: falta prototipo ou MCEND");
+    if (fflush(saida) || ferror(saida)) return mc_erro(c, "falha ao finalizar Assembly expandido");
+    return 1;
+}
+
 int processar_macros(FILE *entrada, FILE *saida, char *erro, size_t tamanhoErro) {
     McContexto *c = mc_contexto_criar(erro, tamanhoErro);
     Definicao *d = calloc(1, sizeof *d);
     MacroPrototipo *prototipos[MC_DEFINICOES] = {0};
     MacroLinhaInfo *info = malloc(sizeof *info);
     MacroPrototipo *p = malloc(sizeof *p);
-    char linha[MC_TEXTO], convertida[MC_TEXTO], detalhe[256];
     unsigned i;
-    int r = 0, ok = 0;
+    int ok = 0;
     if (!c || !d || !info || !p) {
         if (erro && tamanhoErro) snprintf(erro, tamanhoErro, "memoria insuficiente");
-        goto fim;
+    } else {
+        iniciar_contexto(&d->ctx_def);
+        ok = processar_linhas(c, d, prototipos, info, p, entrada, saida);
     }
-    iniciar_contexto(&d->ctx_def);
-    if (!entrada || !saida || entrada == saida) { mc_erro(c, "arquivos de entrada/saida invalidos"); goto fim; }
-    while ((r = proxima(c, entrada, linha)) > 0) {
-        if (!macro_analisar_linha(linha, info, detalhe, sizeof detalhe)) { mc_erro(c, "%s", detalhe); goto fim; }
-        if (d->espera_prototipo) {
-            if (info->tipo == MACRO_LINHA_VAZIA || info->tipo == MACRO_LINHA_COMENTARIO) continue;
-            if (info->tipo != MACRO_LINHA_NORMAL || !macro_analisar_prototipo_v2(linha, p, detalhe, sizeof detalhe)) {
-                mc_erro(c, "prototipo V2 invalido"); goto fim;
-            }
-            if (d->profundidade && !guardar(c, d, linha)) goto fim;
-            if (!registrar(c, d, p, prototipos)) goto fim;
-            d->espera_prototipo = 0;
-        } else if (info->tipo == MACRO_LINHA_DELIMITADOR_V2) {
-            if (d->profundidade && !guardar(c, d, linha)) goto fim;
-            d->espera_prototipo = 1;
-        } else if (info->tipo == MACRO_LINHA_DEFINICAO_V1) {
-            if (d->profundidade && !guardar(c, d, linha)) goto fim;
-            if (!registrar(c, d, &info->prototipo, prototipos)) goto fim;
-        } else if (info->tipo == MACRO_LINHA_FIM_DEFINICAO) {
-            if (!d->profundidade) { mc_erro(c, "MCEND sem MCDEFN"); goto fim; }
-            if (d->profundidade > 1 && !guardar(c, d, linha)) goto fim;
-            desempilhar_nivel(&d->ctx_def);
-            --d->profundidade;
-        } else if (d->profundidade) {
-            if (!codificar(c, d, linha, convertida) || !guardar(c, d, convertida)) goto fim;
-        } else if (info->tipo == MACRO_LINHA_VAZIA || info->tipo == MACRO_LINHA_COMENTARIO) {
-            if (!emitir(c, saida, linha)) goto fim;
-        } else if (!chamada(c, saida, linha, info, prototipos)) goto fim;
-    }
-    if (r < 0) goto fim;
-    if (d->profundidade || d->espera_prototipo) { mc_erro(c, "definicao incompleta: falta prototipo ou MCEND"); goto fim; }
-    if (fflush(saida) || ferror(saida)) { mc_erro(c, "falha ao finalizar Assembly expandido"); goto fim; }
-    ok = 1;
-fim:
+    /* Ponto unico de liberacao, tanto em sucesso quanto em erro. */
     for (i = 0; i < MC_DEFINICOES; ++i) free(prototipos[i]);
     if (c) { mc_liberar(c); free(c); }
     free(d); free(info); free(p);

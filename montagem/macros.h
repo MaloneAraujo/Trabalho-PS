@@ -18,5 +18,7 @@ int processar_macros(FILE *entrada, FILE *saida, char *erro, size_t tamanhoErro)
  * Chamadas concorrentes no mesmo diretorio nao sao suportadas. */
 int montar_com_macros(const char *arquivoEntrada, Montagem *montagem,
                       char *erro, size_t tamanhoErro);
+int montar_com_macros_relocavel(const char *arquivoEntrada, Montagem *montagem,
+                                char *erro, size_t tamanhoErro);
 
 #endif

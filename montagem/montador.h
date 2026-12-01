@@ -11,6 +11,13 @@
 #define ASM_TEXTO 512
 #define ASM_NOME 32
 #define ASM_OPERANDO 256
+#define ASM_AJUSTES 4096
+
+typedef struct {
+    unsigned endereco, nibbles;
+    int sinal;
+    char simbolo[ASM_NOME]; /* @ representa a constante de relocacao local. */
+} Ajuste;
 
 typedef struct {
     char nome[ASM_NOME];
@@ -32,12 +39,17 @@ typedef struct {
     char nome[7], erro[256];
     uint8_t imagem[MEM_TAMANHO], ocupado[MEM_TAMANHO], emitido[MEM_TAMANHO];
     unsigned linha_atual;
+    int relocavel;
+    char externos[ASM_SIMBOLOS][ASM_NOME], exportados[ASM_SIMBOLOS][ASM_NOME];
+    unsigned nexternos, nexportados, najustes;
+    Ajuste ajustes[ASM_AJUSTES];
 } Montagem;
 
 /* Alocar Montagem no heap (calloc): a listagem intermediaria e grande.
  * As funcoes retornam 1 em sucesso e 0 em erro; erro contem linha e motivo.
  * Nenhum arquivo de saida e criado durante a montagem. */
 int montar(FILE *fonte, Montagem *m);
+int montar_relocavel(FILE *fonte, Montagem *m);
 int escrever_objeto(FILE *saida, const Montagem *m);
 int escrever_listagem(FILE *saida, const Montagem *m);
 

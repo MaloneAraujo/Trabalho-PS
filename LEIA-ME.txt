@@ -47,3 +47,13 @@ ARQUIVOS DA PARTE DE MACROS
   testes/teste_macros_tabela.c       Testes da tabela de definicoes.
   testes/teste_expansao.c            Testes da pilha e substituicao na expansao.
   testes/teste_interface_macros.c    Testes ponta a ponta de processar_macros e GUI.
+
+ARQUIVOS DA PARTE DE LIGACAO (ETAPA 4)
+
+  montagem/ligacao.c                 INTUSE/INTDEF, expressoes externas e ajustes.
+  ligacao/ligador.h, ligador.c       Ligador-relocador em duas passagens e TSG.
+  ligacao/main.c                     CLI do ligador (aceita --detalhado).
+  exemplos/ligacao/                  Modulos de exemplo (principal.asm e rotina.asm).
+  testes/teste_ligador.c             Testes automatizados de ligacao e relocacao.
+  testes/teste_cli_ligador.ps1       Testes ponta a ponta via terminal.
+  LIGADOR.md                         Documentacao do ligador e do formato SICXE-REL-1.
