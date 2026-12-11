@@ -141,6 +141,21 @@ e `simulador-gui.exe`:
 
 Veja detalhes completos de formato, regras e validacao em [LIGADOR.md](LIGADOR.md).
 
+## Carregador (Fase 5)
+
+O subsistema `carregamento/` implementa os carregadores Absoluto, Relocador
+(registros M e mapa de bits) e Ligador em duas passagens. A carga e validada
+inteira antes de chegar a maquina: um erro nunca altera memoria nem registradores.
+
+```powershell
+.\montador.exe --relocavel exemplos\carregamento\relocavel_simples.asm simples.rel
+.\carregador.exe --carga 0200 --detalhado simples.rel
+.\simulador.exe --carga 0200 simples.rel
+.\carregador.exe --carga 0400 --detalhado principal.rel rotina.rel
+```
+
+Modos, formato `SICXE-RBM-1`, estruturas, limites e testes: [CARREGADOR.md](CARREGADOR.md).
+
 ## Linguagem aceita
 
 Linhas: `[ROTULO] OPERACAO [OPERANDO]`. Rotulo pode terminar em `:`. Operacoes e
@@ -189,8 +204,9 @@ referenciar rotulos definidos adiante. Os calculos sao verificados contra overfl
 
 ## Limites e escopo
 
-- Objeto ABSOLUTO de um unico programa: deve ser carregado nos enderecos montados.
-  Nao gera registros M de relocacao nem faz ligacao entre modulos.
+- Sem `--relocavel`, o objeto e ABSOLUTO e deve ser carregado nos enderecos montados.
+  Com `--relocavel`, o objeto SICXE-REL-1 pode ser ligado (ligador.exe) ou carregado
+  em qualquer base pelo Carregador Relocador / Carregador Ligador (CARREGADOR.md).
 - Nao implementa macros, `MACRO/ENDM`, `EXTREF/EXTDEF`, `CSECT`, `USE`, `LTORG`,
   literais com `=`, `DC`/`DS` do 68000, `ORG` sem operando nem listas de WORD.
   Essas funcionalidades aparecem no contexto geral de montadores, mas nao estao
@@ -219,5 +235,9 @@ Windows x64, GCC 16.2.0, C11, `-Wall -Wextra -Wpedantic -O2`, sem avisos:
 
 Total: 272 verificacoes nas quatro baterias em C e na CLI, mais os dois casos
 adicionais de overflow.
+
+Fase 5 (Carregador): `testes/teste_carregador.c` (cenarios 1-3 e 6-12 da matriz)
+e `testes/teste_cli_carregador.ps1` (cenarios 3-6, 9-10 e regressao das Fases 1-4).
+Contagem final de verificacoes aprovadas: _preencher apos a Onda 4_.
 
 Os testes nao sao uma prova de cobertura completa de toda a arquitetura SIC/XE.

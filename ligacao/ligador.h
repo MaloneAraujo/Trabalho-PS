@@ -22,6 +22,10 @@ typedef struct {
     unsigned valor_antes, valor_depois;
 } RelocacaoFeita;
 typedef struct {
+    unsigned endereco, nibbles;
+    int sinal;
+} AjusteRelocavel;
+typedef struct {
     uint8_t imagem[MEM_TAMANHO], emitido[MEM_TAMANHO];
     char nome[7];
     unsigned inicio, tamanho, entrada, nmodulos, nsimbolos;
@@ -30,9 +34,13 @@ typedef struct {
     SimboloGlobal simbolos[LIG_SIMBOLOS];
     RelocacaoFeita relocacoes[LIG_RELOCACOES];
     char erro[320];
+    int relocavel;
+    unsigned najustes_rel;
+    AjusteRelocavel ajustes_rel[LIG_RELOCACOES];
 } Ligacao;
-/* Duas passagens; entradas SICXE-REL-1. Saida valida somente no sucesso.
- * Alocar Ligacao no heap. A API nao altera o simulador nem cria arquivos. */
 int ligar(const char *const *arquivos,unsigned quantidade,unsigned carga,Ligacao *saida);
+int ligar_relocavel(const char *const *arquivos,unsigned quantidade,Ligacao *saida);
 int escrever_ligado(FILE *arquivo,const Ligacao *l);
+int escrever_ligado_relocavel(FILE *arquivo,const Ligacao *l);
+int escrever_ligado_mapa_bits(FILE *arquivo,const Ligacao *l);
 #endif

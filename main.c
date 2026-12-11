@@ -1,26 +1,17 @@
 /*
- * main.c - janela principal do simulador SIC/XE em Raylib (parte 5: layout e integracao).
- *
- * Layout:
- *   topo     - botoes (Passo, Executar/Pausar, Resetar) e caixa do endereco da memoria
- *   esquerda - registradores (o que mudou no ultimo passo fica amarelo)
- *   centro   - painel de memoria (memview.c, parte 6); a roda do mouse rola a memoria
- *   baixo    - log das instrucoes executadas
- *
- * Como carregar um programa: arraste o arquivo para a janela, ou passe o caminho
- * como argumento (./simulador programa.obj). O Raylib nao tem caixa de dialogo de arquivo.
- *
- * Integracao: a janela so usa as funcoes sim_* de sicxe.h e memview_* de memview.h.
+ * main.c - janela principal do simulador SIC/XE em Raylib.
+ * Suporta .asm, .obj, .rel, .rbm e multiplos .rel via drag-and-drop com endereco de carga.
  */
 #include <ctype.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "memview.h"
+#include "programa.h"
 #include "raylib.h"
 #include "sicxe.h"
-#include "programa.h"
 
 #define LARGURA      1000
 #define ALTURA       680
@@ -28,31 +19,36 @@
 #define LOG_MAX      200
 #define LOG_LINHA    320
 #define LOG_VISIVEIS 6
-#define INTERVALO_S  0.15f /* tempo entre passos no modo Executar */
+#define INTERVALO_S  0.15f
+#define MAX_ARQ_DROP 32
 
 static const char *NOMES[NUM_REGS] = {"A", "X", "L", "B", "S", "T", "F", "PC", "SW"};
 
-static const Rectangle AREA_MEM = {280, 82, 710, 410};
-static const Rectangle CAIXA_END = {590, 10, 110, 36};
+static const Rectangle AREA_MEM   = {280, 82, 710, 410};
+static const Rectangle CAIXA_CARGA = {425, 10, 88, 36};
+static const Rectangle CAIXA_END   = {615, 10, 88, 36};
 
 typedef struct {
     Maquina *m;
-    int carregado;              /* ja carregou algum programa? */
-    int parado;                 /* 1=fim, -1=erro; exige reinicio */
+    int carregado;
+    int parado;
     unsigned passos;
     uint8_t imagem_inicial[MEM_TAMANHO];
     uint32_t entrada_inicial;
-    char caminho[4096];
-    int executando;             /* modo Executar ligado? */
-    float acumulado;            /* tempo desde o ultimo passo automatico */
-    uint32_t mem_inicio;        /* primeiro endereco mostrado no painel de memoria */
-    char antes[NUM_REGS][16];   /* registradores antes do ultimo passo */
+    char caminhos[MAX_ARQ_DROP][1024];
+    unsigned ncaminhos;
+    int executando;
+    float acumulado;
+    uint32_t mem_inicio;
+    char antes[NUM_REGS][16];
     int tem_antes;
     char log[LOG_MAX][LOG_LINHA];
     int log_n;
-    int caixa_ativa;            /* caixa de endereco em edicao? */
+    int caixa_ativa;            /* 0=nenhuma, 1=Mem(hex), 2=Carga(hex) */
     char caixa[8];
     int caixa_n;
+    char caixa_carga[8];
+    int caixa_carga_n;
 } App;
 
 /* ---------- utilitarios ---------- */
@@ -65,7 +61,21 @@ static void log_texto(App *a, const char *texto) {
     snprintf(a->log[a->log_n++], LOG_LINHA, "%s", texto);
 }
 
-/* Escreve o valor do registrador i em hexadecimal com largura fixa. */
+static const char *nome_modo_carga(ModoCarga modo) {
+    switch (modo) {
+        case CAR_MODO_ABSOLUTO:           return "Absoluto";
+        case CAR_MODO_RELOCADOR:          return "Relocador";
+        case CAR_MODO_LIGADOR_CARREGADOR: return "Carregador Ligador (2 passagens)";
+        case CAR_MODO_BINARIO_CRU:        return "Binario cru";
+        default:                          return "Desconhecido";
+    }
+}
+
+static unsigned obter_endereco_carga(const App *a) {
+    if (a->caixa_carga_n == 0) return CAR_ENDERECO_AUTO;
+    return (unsigned)strtoul(a->caixa_carga, NULL, 16);
+}
+
 static void valor_reg(const Maquina *m, int i, char *buf, size_t n) {
     switch (i) {
         case 0: snprintf(buf, n, "%06X", (unsigned)(m->A & MASK24)); break;
@@ -104,7 +114,6 @@ static int exige_programa(App *a) {
     return 1;
 }
 
-/* Executa uma instrucao, registra no log e devolve o codigo de sim_passo. */
 static int dar_passo(App *a) {
     char desc[LOG_LINHA - 16] = "";
 
@@ -127,21 +136,55 @@ static int dar_passo(App *a) {
     return r;
 }
 
-static void carregar_programa(App *a, const char *caminho) {
-    char erro[256] = "";
-    char msg[LOG_LINHA];
-    char novo_caminho[sizeof a->caminho];
+static void registrar_detalhes_carga(App *a, const ResultadoCarga *info) {
+    char linha[LOG_LINHA];
+    snprintf(linha, sizeof linha,
+             "Modo: %s | Base: %06X | Tam: %u B | Relocacoes: %u | PC: %06X",
+             nome_modo_carga(info->modo), info->inicio, info->tamanho_total,
+             info->nrelocacoes_total, info->entrada);
+    log_texto(a, linha);
 
-    if (strlen(caminho) >= sizeof novo_caminho) {
-        log_texto(a, "ERRO: caminho muito longo.");
+    for (unsigned i = 0; i < info->nsegmentos; ++i) {
+        const SegmentoCarregado *seg = &info->segmentos[i];
+        snprintf(linha, sizeof linha,
+                 "  Seg %-6.6s: START=%06X -> BASE=%06X (TAM=%u, DELTA=%+" PRId64 ")",
+                 seg->nome, seg->origem, seg->base, seg->tamanho, seg->delta);
+        log_texto(a, linha);
+    }
+}
+
+static void carregar_arquivos(App *a, const char *const *lista, unsigned qtd) {
+    char erro[320] = "";
+    char msg[LOG_LINHA];
+    char copia_caminhos[MAX_ARQ_DROP][1024];
+    const char *ptrs[MAX_ARQ_DROP];
+
+    if (qtd == 0) return;
+    if (qtd > MAX_ARQ_DROP) qtd = MAX_ARQ_DROP;
+
+    for (unsigned i = 0; i < qtd; ++i) {
+        if (strlen(lista[i]) >= sizeof copia_caminhos[i]) {
+            log_texto(a, "ERRO: caminho muito longo.");
+            return;
+        }
+        strcpy(copia_caminhos[i], lista[i]);
+        ptrs[i] = copia_caminhos[i];
+    }
+
+    ResultadoCarga *info = calloc(1, sizeof *info);
+    if (!info) {
+        log_texto(a, "ERRO: memoria insuficiente.");
         return;
     }
-    strcpy(novo_caminho, caminho); /* permite Recarregar usando a->caminho */
 
     a->executando = 0;
-    if (programa_carregar(a->m, novo_caminho, erro, sizeof erro) == 0) {
-        snprintf(msg, sizeof msg, "Pronto: %s", GetFileName(novo_caminho));
-        strcpy(a->caminho, novo_caminho);
+    unsigned base_solicitada = obter_endereco_carga(a);
+    int ok = programa_carregar_multiplos(a->m, ptrs, qtd, base_solicitada,
+                                         info, erro, sizeof erro);
+    if (ok == 0) {
+        a->ncaminhos = qtd;
+        for (unsigned i = 0; i < qtd; ++i) strcpy(a->caminhos[i], copia_caminhos[i]);
+
         memcpy(a->imagem_inicial, a->m->mem, a->m->mem_tam);
         a->entrada_inicial = a->m->PC;
         a->carregado = 1;
@@ -149,15 +192,37 @@ static void carregar_programa(App *a, const char *caminho) {
         a->passos = 0;
         a->acumulado = 0;
         a->log_n = 0;
-        a->mem_inicio = a->m->PC & ~(uint32_t)(MEMVIEW_COLUNAS - 1);
+
+        /* Posiciona a grade de memoria diretamente na base carregada */
+        a->mem_inicio = info->inicio & ~(uint32_t)(MEMVIEW_COLUNAS - 1);
         snprintf(a->caixa, sizeof a->caixa, "%06X", (unsigned)(a->mem_inicio & MASK24));
         a->caixa_n = (int)strlen(a->caixa);
-        SetWindowTitle(TextFormat("Simulador SIC/XE - %s", GetFileName(novo_caminho)));
+        memview_definir_regiao(info->ocupado, sizeof info->ocupado);
+
+        if (qtd == 1) {
+            snprintf(msg, sizeof msg, "Pronto: %s", GetFileName(copia_caminhos[0]));
+            SetWindowTitle(TextFormat("Simulador SIC/XE - %s", GetFileName(copia_caminhos[0])));
+        } else {
+            snprintf(msg, sizeof msg, "Pronto: %u modulos ligados (%s + ...)",
+                     qtd, GetFileName(copia_caminhos[0]));
+            SetWindowTitle(TextFormat("Simulador SIC/XE - %u modulos (.rel)", qtd));
+        }
+        log_texto(a, msg);
+        registrar_detalhes_carga(a, info);
         esquecer_mudancas(a);
     } else {
         snprintf(msg, sizeof msg, "ERRO ao carregar: %s", erro);
+        log_texto(a, msg);
     }
-    log_texto(a, msg);
+
+    free(info);
+}
+
+static void recarregar_atual(App *a) {
+    if (a->ncaminhos == 0) return;
+    const char *ptrs[MAX_ARQ_DROP];
+    for (unsigned i = 0; i < a->ncaminhos; ++i) ptrs[i] = a->caminhos[i];
+    carregar_arquivos(a, ptrs, a->ncaminhos);
 }
 
 static void resetar(App *a) {
@@ -176,7 +241,6 @@ static void resetar(App *a) {
     log_texto(a, "-- programa restaurado: registradores e memoria --");
 }
 
-/* Aplica o endereco digitado na caixa (hexadecimal) ao painel de memoria. */
 static void aplicar_endereco(App *a) {
     unsigned long v = a->caixa_n > 0 ? strtoul(a->caixa, NULL, 16) : 0;
     if (v >= a->m->mem_tam) {
@@ -188,6 +252,19 @@ static void aplicar_endereco(App *a) {
     a->mem_inicio = (uint32_t)v & ~(uint32_t)(MEMVIEW_COLUNAS - 1);
 }
 
+static void aplicar_carga(App *a) {
+    if (a->caixa_carga_n > 0) {
+        unsigned long v = strtoul(a->caixa_carga, NULL, 16);
+        if (v >= a->m->mem_tam) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "Base de carga invalida (maximo %06X).", (unsigned)(a->m->mem_tam - 1));
+            log_texto(a, msg);
+            return;
+        }
+    }
+    if (a->ncaminhos > 0) recarregar_atual(a);
+}
+
 /* ---------- entrada (teclado, mouse, arquivos) ---------- */
 
 static void tratar_entrada(App *a) {
@@ -195,15 +272,19 @@ static void tratar_entrada(App *a) {
 
     if (IsFileDropped()) {
         FilePathList arquivos = LoadDroppedFiles();
-        if (arquivos.count > 0) carregar_programa(a, arquivos.paths[0]);
+        if (arquivos.count > 0) {
+            carregar_arquivos(a, (const char *const *)arquivos.paths, (unsigned)arquivos.count);
+        }
         UnloadDroppedFiles(arquivos);
     }
 
-    /* caixa de texto do endereco */
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        a->caixa_ativa = CheckCollisionPointRec(mouse, CAIXA_END);
+        if (CheckCollisionPointRec(mouse, CAIXA_END)) a->caixa_ativa = 1;
+        else if (CheckCollisionPointRec(mouse, CAIXA_CARGA)) a->caixa_ativa = 2;
+        else a->caixa_ativa = 0;
     }
-    if (a->caixa_ativa) {
+
+    if (a->caixa_ativa == 1) {
         int c;
         while ((c = GetCharPressed()) > 0) {
             if (c < 128 && isxdigit(c) && a->caixa_n < 6) {
@@ -211,24 +292,37 @@ static void tratar_entrada(App *a) {
                 a->caixa[a->caixa_n] = '\0';
             }
         }
+    } else if (a->caixa_ativa == 2) {
+        int c;
+        while ((c = GetCharPressed()) > 0) {
+            if (c < 128 && isxdigit(c) && a->caixa_carga_n < 6) {
+                a->caixa_carga[a->caixa_carga_n++] = (char)toupper(c);
+                a->caixa_carga[a->caixa_carga_n] = '\0';
+            }
+        }
     }
-    /* Fila de eventos evita perder teclas pressionadas/soltas no mesmo frame. */
+
     int tecla;
     while ((tecla = GetKeyPressed()) != 0) {
-        if (a->caixa_ativa) {
+        if (a->caixa_ativa == 1) {
             if (tecla == KEY_BACKSPACE && a->caixa_n > 0) a->caixa[--a->caixa_n] = '\0';
             if (tecla == KEY_ENTER || tecla == KEY_KP_ENTER) {
                 aplicar_endereco(a);
+                a->caixa_ativa = 0;
+            }
+        } else if (a->caixa_ativa == 2) {
+            if (tecla == KEY_BACKSPACE && a->caixa_carga_n > 0) a->caixa_carga[--a->caixa_carga_n] = '\0';
+            if (tecla == KEY_ENTER || tecla == KEY_KP_ENTER) {
+                aplicar_carga(a);
                 a->caixa_ativa = 0;
             }
         } else if (tecla == KEY_SPACE) {
             a->executando = 0;
             if (exige_programa(a)) dar_passo(a);
         }
-        if (tecla == KEY_F5 && *a->caminho) carregar_programa(a, a->caminho);
+        if (tecla == KEY_F5 && a->ncaminhos > 0) recarregar_atual(a);
     }
 
-    /* roda do mouse rola a memoria (3 linhas por clique) */
     float roda = GetMouseWheelMove();
     if (roda != 0.0f && CheckCollisionPointRec(mouse, AREA_MEM)) {
         long novo = (long)a->mem_inicio - (long)(roda * 3 * MEMVIEW_COLUNAS);
@@ -238,7 +332,6 @@ static void tratar_entrada(App *a) {
         a->mem_inicio = (uint32_t)novo & ~(uint32_t)(MEMVIEW_COLUNAS - 1);
     }
 
-    /* execucao automatica, animada */
     if (a->executando) {
         a->acumulado += GetFrameTime();
         if (a->acumulado >= INTERVALO_S) {
@@ -250,7 +343,6 @@ static void tratar_entrada(App *a) {
 
 /* ---------- desenho ---------- */
 
-/* Desenha um botao e devolve 1 no frame em que ele e clicado. */
 static int botao(Rectangle r, const char *texto, int destacado) {
     int sobre = CheckCollisionPointRec(GetMousePosition(), r);
     Color fundo = sobre ? (Color){70, 110, 190, 255} : (Color){55, 85, 150, 255};
@@ -258,38 +350,50 @@ static int botao(Rectangle r, const char *texto, int destacado) {
 
     DrawRectangleRec(r, fundo);
     DrawRectangleLinesEx(r, 1, LIGHTGRAY);
-    int w = MeasureText(texto, 20);
-    DrawText(texto, (int)(r.x + (r.width - (float)w) / 2), (int)(r.y + (r.height - 20) / 2), 20, WHITE);
+    int w = MeasureText(texto, 18);
+    DrawText(texto, (int)(r.x + (r.width - (float)w) / 2), (int)(r.y + (r.height - 18) / 2), 18, WHITE);
     return sobre && IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
 }
 
+static void desenhar_caixa_hex(Rectangle r, const char *texto, const char *placeholder, int ativa) {
+    DrawRectangleRec(r, WHITE);
+    DrawRectangleLinesEx(r, ativa ? 2 : 1, ativa ? ORANGE : GRAY);
+    if (texto[0] != '\0') {
+        DrawText(texto, (int)r.x + 8, (int)r.y + 9, 18, BLACK);
+    } else if (placeholder) {
+        DrawText(placeholder, (int)r.x + 8, (int)r.y + 9, 18, GRAY);
+    }
+    if (ativa && ((int)(GetTime() * 2) % 2 == 0)) {
+        int w = MeasureText(texto, 18);
+        DrawRectangle((int)r.x + 10 + w, (int)r.y + 8, 2, 20, BLACK);
+    }
+}
+
 static void desenhar_barra(App *a) {
-    if (botao((Rectangle){10, 10, 100, 36}, "Passo", 0)) {
+    if (botao((Rectangle){10, 10, 82, 36}, "Passo", 0)) {
         a->executando = 0;
         if (exige_programa(a)) dar_passo(a);
     }
-    if (botao((Rectangle){120, 10, 120, 36}, a->executando ? "Pausar" : "Executar", a->executando)) {
+    if (botao((Rectangle){100, 10, 104, 36}, a->executando ? "Pausar" : "Executar", a->executando)) {
         if (a->executando) {
             a->executando = 0;
         } else if (exige_programa(a)) {
             a->executando = 1;
-            a->acumulado = INTERVALO_S; /* primeiro passo imediato */
+            a->acumulado = INTERVALO_S;
         }
     }
-    if (botao((Rectangle){250, 10, 100, 36}, "Reiniciar", 0)) resetar(a);
-    if (botao((Rectangle){715, 10, 140, 36}, "Recarregar", 0) && *a->caminho)
-        carregar_programa(a, a->caminho);
+    if (botao((Rectangle){212, 10, 96, 36}, "Reiniciar", 0)) resetar(a);
 
-    DrawText("Memoria a partir de (hex):", 370, 20, 16, LIGHTGRAY);
-    DrawRectangleRec(CAIXA_END, WHITE);
-    DrawRectangleLinesEx(CAIXA_END, a->caixa_ativa ? 2 : 1, a->caixa_ativa ? ORANGE : GRAY);
-    DrawText(a->caixa, (int)CAIXA_END.x + 8, (int)CAIXA_END.y + 8, 20, BLACK);
-    if (a->caixa_ativa && ((int)(GetTime() * 2) % 2 == 0)) {
-        int w = MeasureText(a->caixa, 20);
-        DrawRectangle((int)CAIXA_END.x + 10 + w, (int)CAIXA_END.y + 8, 2, 20, BLACK);
-    }
+    DrawText("Carga (hex):", 322, 20, 15, LIGHTGRAY);
+    desenhar_caixa_hex(CAIXA_CARGA, a->caixa_carga, "AUTO", a->caixa_ativa == 2);
 
-    DrawText("F5: recarregar", 865, 20, 14, GRAY);
+    DrawText("Mem (hex):", 525, 20, 15, LIGHTGRAY);
+    desenhar_caixa_hex(CAIXA_END, a->caixa, "000000", a->caixa_ativa == 1);
+
+    if (botao((Rectangle){715, 10, 130, 36}, "Recarregar", 0) && a->ncaminhos > 0)
+        recarregar_atual(a);
+
+    DrawText("F5: recarregar", 855, 20, 14, GRAY);
 }
 
 static void desenhar_registradores(App *a) {
@@ -313,7 +417,7 @@ static void desenhar_registradores(App *a) {
         a->parado == -1 ? "Erro de execucao" : a->executando ? "Executando" : "Pausado / pronto";
     DrawText(status, 10, 422, 18, a->parado == -1 ? ORANGE : LIGHTGRAY);
     DrawText(TextFormat("Passos: %u", a->passos), 10, 447, 16, LIGHTGRAY);
-    DrawText("Arraste .asm ou .obj | Espaco: passo", 10, 474, 13, GRAY);
+    DrawText("Arraste .asm/.obj/.rel/.rbm", 10, 474, 13, GRAY);
 }
 
 static void desenhar_memoria(App *a) {
@@ -321,22 +425,22 @@ static void desenhar_memoria(App *a) {
     uint32_t fim = a->mem_inicio + (uint32_t)linhas * MEMVIEW_COLUNAS - 1;
     if (fim >= a->m->mem_tam) fim = (uint32_t)a->m->mem_tam - 1;
 
-    char titulo[64];
-    snprintf(titulo, sizeof titulo, "Memoria %06X - %06X  |  amarelo: mudou, azul: PC",
+    char titulo[96];
+    snprintf(titulo, sizeof titulo, "Memoria %06X - %06X  |  alocado: ciano, mudou: amarelo, PC: azul",
              (unsigned)a->mem_inicio, (unsigned)fim);
-    DrawText(titulo, (int)AREA_MEM.x, 60, 18, LIGHTGRAY);
+    DrawText(titulo, (int)AREA_MEM.x, 60, 17, LIGHTGRAY);
     memview_desenhar(a->m, AREA_MEM, a->mem_inicio);
 }
 
 static void desenhar_log(App *a) {
-    DrawText("Execucao", 10, 500, 18, LIGHTGRAY);
+    DrawText("Execucao / Carga", 10, 500, 18, LIGHTGRAY);
     DrawRectangle(10, 522, 980, 148, (Color){24, 26, 33, 255});
     DrawRectangleLines(10, 522, 980, 148, GRAY);
 
     int primeira = a->log_n > LOG_VISIVEIS ? a->log_n - LOG_VISIVEIS : 0;
     BeginScissorMode(12, 524, 976, 144);
     for (int i = primeira; i < a->log_n; i++) {
-        DrawText(a->log[i], 20, 530 + (i - primeira) * 22, 18, (Color){200, 210, 220, 255});
+        DrawText(a->log[i], 20, 530 + (i - primeira) * 22, 17, (Color){200, 210, 220, 255});
     }
     EndScissorMode();
 }
@@ -357,12 +461,14 @@ int main(int argc, char **argv) {
     if (!IsWindowReady()) { sim_destruir(a.m); return 1; }
     SetTargetFPS(60);
 
-    log_texto(&a, "Pronto. Arraste .asm (monta automaticamente) ou .obj para carregar.");
-    if (argc > 1) carregar_programa(&a, argv[1]);
-    else {
+    log_texto(&a, "Pronto. Defina Carga (hex) e arraste .asm, .obj, .rel (1 ou mais) ou .rbm.");
+    if (argc > 1) {
+        carregar_arquivos(&a, (const char *const *)(argv + 1), (unsigned)(argc - 1));
+    } else {
         char exemplo[4096];
         snprintf(exemplo, sizeof exemplo, "%sexemplos/soma.asm", GetApplicationDirectory());
-        carregar_programa(&a, exemplo);
+        const char *padrao[1] = {exemplo};
+        carregar_arquivos(&a, padrao, 1);
     }
 
     while (!WindowShouldClose()) {

@@ -3,10 +3,12 @@
 !/simulador.exe
 !/montador.exe
 !/ligador.exe
+!/carregador.exe
 *.o
 simulador
 montador
 ligador
+carregador
 teste_montador
 teste_overflow
 teste_sim_real
@@ -23,3 +25,8 @@ teste_expansao
 teste_macros
 teste_interface_macros
 teste_ligador
+teste_alocador
+teste_carregador_parser
+teste_relocador
+teste_carga_modos
+teste_carregador

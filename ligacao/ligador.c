@@ -49,8 +49,6 @@ static int declarado(const Modulo *m,const char *s) {
     for(i=0;i<m->nexternos;++i) if(!strcmp(m->externos[i],s)) return 1;
     return 0;
 }
-/* Le os registros do arquivo ja aberto. Retorna 1 se o objeto e valido e 0
- * no primeiro registro invalido; *linha indica onde a leitura parou. */
 static int ler_registros(FILE *f,Modulo *m,unsigned *linha) {
     char s[1024]; int header=0,fim=0;
     *linha=0;
@@ -177,7 +175,7 @@ static int passagem2(Modulo *m,unsigned n,Ligacao *l) {
             Ajuste *a=&s->ajustes[j]; unsigned addr=a->endereco,bytes=(a->nibbles+1)/2;
             unsigned campo=0,mask=(1u<<(4*a->nibbles))-1u,dest=s->base+addr-s->origem;
             unsigned antes,depois;
-            int64_t valor;
+            int64_t valor,fator=0;
             for(k=0;k<j;++k) if(s->ajustes[k].endereco==addr) break;
             if(k<j) continue;
             for(k=0;k<bytes;++k) campo=(campo<<8)|s->texto[addr+k];
@@ -185,11 +183,14 @@ static int passagem2(Modulo *m,unsigned n,Ligacao *l) {
             valor=antes;
             for(k=j;k<s->najustes;++k) if(s->ajustes[k].endereco==addr) {
                 Ajuste *uso=&s->ajustes[k];
-                int64_t parcela=!strcmp(uso->simbolo,"@") ? (int64_t)s->base-s->origem
-                                : l->simbolos[global(l,uso->simbolo)].valor;
+                int eh_local=!strcmp(uso->simbolo,"@");
+                int idx_g=eh_local ? -1 : global(l,uso->simbolo);
+                int64_t parcela=eh_local ? (int64_t)s->base-s->origem
+                                : l->simbolos[idx_g].valor;
                 valor+=uso->sinal*parcela;
+                if(l->relocavel && (eh_local || l->simbolos[idx_g].relativo))
+                    fator+=uso->sinal;
             }
-            /* WORD usa aritmetica de 24 bits; enderecos nao podem transbordar. */
             if(a->nibbles!=6 && (valor<0 || valor>mask)) return erro(l,"Endereco fora do campo de %u bits em %s:%06X",4*a->nibbles,s->nome,addr);
             depois=(unsigned)valor & mask;
             if(l->nrelocacoes<LIG_RELOCACOES) {
@@ -198,13 +199,25 @@ static int passagem2(Modulo *m,unsigned n,Ligacao *l) {
                 rf->nibbles=a->nibbles; rf->valor_antes=antes; rf->valor_depois=depois;
             }
             ++l->nrelocacoes_total;
+            if(l->relocavel && fator!=0) {
+                int sinal=fator>0 ? 1 : -1;
+                int64_t vezes=fator>0 ? fator : -fator;
+                while(vezes-->0) {
+                    if(l->najustes_rel==LIG_RELOCACOES)
+                        return erro(l,"Limite de ajustes relocaveis");
+                    l->ajustes_rel[l->najustes_rel].endereco=dest;
+                    l->ajustes_rel[l->najustes_rel].nibbles=a->nibbles;
+                    l->ajustes_rel[l->najustes_rel].sinal=sinal;
+                    ++l->najustes_rel;
+                }
+            }
             campo=(campo & ~mask)|depois;
             for(k=bytes;k>0;--k) {l->imagem[dest+k-1]=(uint8_t)campo; campo>>=8;}
         }
     }
     return 1;
 }
-int ligar(const char *const *paths,unsigned n,unsigned carga,Ligacao *l) {
+static int ligar_interno(const char *const *paths,unsigned n,unsigned carga,int relocavel,Ligacao *l) {
     Modulo *m; int ok;
     if(!l) return 0;
     memset(l,0,sizeof *l);
@@ -212,9 +225,15 @@ int ligar(const char *const *paths,unsigned n,unsigned carga,Ligacao *l) {
     for(unsigned i=0;i<n;++i) if(!paths[i]) return erro(l,"Caminho de modulo invalido");
     m=calloc(n,sizeof *m);
     if(!m) return erro(l,"Memoria insuficiente");
-    l->inicio=carga; l->nmodulos=n;
+    l->inicio=carga; l->nmodulos=n; l->relocavel=relocavel;
     ok=passagem1(paths,n,m,l) && passagem2(m,n,l);
     free(m); return ok;
+}
+int ligar(const char *const *paths,unsigned n,unsigned carga,Ligacao *l) {
+    return ligar_interno(paths,n,carga,0,l);
+}
+int ligar_relocavel(const char *const *paths,unsigned n,Ligacao *l) {
+    return ligar_interno(paths,n,0u,1,l);
 }
 int escrever_ligado(FILE *f,const Ligacao *l) {
     unsigned p,n,i;
@@ -226,6 +245,64 @@ int escrever_ligado(FILE *f,const Ligacao *l) {
         fprintf(f,"T%06X%02X",p,n);
         for(i=0;i<n;++i) fprintf(f,"%02X",l->imagem[p+i]);
         fputc('\n',f); p+=n;
+    }
+    fprintf(f,"E%06X\n",l->entrada); return !ferror(f);
+}
+int escrever_ligado_relocavel(FILE *f,const Ligacao *l) {
+    unsigned p,n,i;
+    if(!f || !l || *l->erro || !l->tamanho || !l->relocavel) return 0;
+    fprintf(f,"SICXE-REL-1\n");
+    fprintf(f,"H%-6s%06X%06X\n",*l->nome ? l->nome : "LIGADO",l->inicio,l->tamanho);
+    for(p=l->inicio;p<l->inicio+l->tamanho;) {
+        if(!l->emitido[p]) {++p;continue;}
+        for(n=0;n<30 && p+n<l->inicio+l->tamanho && l->emitido[p+n];++n) {}
+        fprintf(f,"T%06X%02X",p,n);
+        for(i=0;i<n;++i) fprintf(f,"%02X",l->imagem[p+i]);
+        fputc('\n',f); p+=n;
+    }
+    for(i=0;i<l->najustes_rel;++i) {
+        const AjusteRelocavel *aj=&l->ajustes_rel[i];
+        fprintf(f,"M^%06X^%02X^%c^@\n",aj->endereco,aj->nibbles,aj->sinal>0?'+':'-');
+    }
+    fprintf(f,"E%06X\n",l->entrada); return !ferror(f);
+}
+int escrever_ligado_mapa_bits(FILE *f,const Ligacao *l) {
+    AjusteRelocavel ord[LIG_RELOCACOES];
+    unsigned p,n,i,j;
+    if(!f || !l || *l->erro || !l->tamanho || !l->relocavel || l->najustes_rel>LIG_RELOCACOES) return 0;
+    for(i=0;i<l->najustes_rel;++i) {
+        if(l->ajustes_rel[i].sinal!=1 ||
+           (l->ajustes_rel[i].nibbles!=3u && l->ajustes_rel[i].nibbles!=5u && l->ajustes_rel[i].nibbles!=6u))
+            return 0;
+        ord[i]=l->ajustes_rel[i];
+    }
+    for(i=1;i<l->najustes_rel;++i) {
+        AjusteRelocavel chave=ord[i];
+        j=i;
+        while(j>0 && ord[j-1].endereco>chave.endereco) {ord[j]=ord[j-1]; --j;}
+        ord[j]=chave;
+    }
+    for(i=1;i<l->najustes_rel;++i)
+        if(ord[i].endereco==ord[i-1].endereco) return 0;
+    fprintf(f,"SICXE-RBM-1\n");
+    fprintf(f,"H%-6s%06X%06X\n",*l->nome ? l->nome : "LIGADO",l->inicio,l->tamanho);
+    for(p=l->inicio;p<l->inicio+l->tamanho;) {
+        if(!l->emitido[p]) {++p;continue;}
+        for(n=0;n<30 && p+n<l->inicio+l->tamanho && l->emitido[p+n];++n) {}
+        fprintf(f,"T%06X%02X",p,n);
+        for(i=0;i<n;++i) fprintf(f,"%02X",l->imagem[p+i]);
+        fputc('\n',f); p+=n;
+    }
+    for(i=0;i<l->najustes_rel;) {
+        unsigned base=ord[i].endereco,nibbles=ord[i].nibbles;
+        unsigned passo=nibbles==5u ? 4u : 3u,mascara=0x800u;
+        for(j=i+1;j<l->najustes_rel && ord[j].nibbles==nibbles;++j) {
+            unsigned diff=ord[j].endereco-base;
+            if(diff%passo!=0u || diff/passo>=12u) break;
+            mascara|=1u<<(11u-(diff/passo));
+        }
+        fprintf(f,"B^%06X^%02X^%03X\n",base,nibbles,mascara);
+        i=j;
     }
     fprintf(f,"E%06X\n",l->entrada); return !ferror(f);
 }

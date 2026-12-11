@@ -57,3 +57,26 @@ ARQUIVOS DA PARTE DE LIGACAO (ETAPA 4)
   testes/teste_ligador.c             Testes automatizados de ligacao e relocacao.
   testes/teste_cli_ligador.ps1       Testes ponta a ponta via terminal.
   LIGADOR.md                         Documentacao do ligador e do formato SICXE-REL-1.
+
+ARQUIVOS DA PARTE DO CARREGADOR (FASE 5)
+
+  carregamento/carregador_interno.h  Contratos internos (Malone).
+  carregamento/alocador.c            Alocador de memoria e mapa de segmentos (Malone).
+  carregamento/carregador_parser.*   Parser de .obj, .rel, .rbm e binario cru (Gabriel Silveira).
+  carregamento/relocador.c           Motor de relocacao, registros M e mapa de bits (Gabriel Britto).
+  ligacao/ligador.*, ligacao/main.c  Opcoes --relocavel e --mapa-bits do ligador (Gabriel Britto).
+  carregamento/carregador_absoluto.c Carregador Absoluto (Joao Victor).
+  carregamento/carregador_relocador.c Carregador Relocador (Joao Victor).
+  carregamento/carregador.h/.c       API publica e Carregador Ligador em 2 passagens (Andre).
+  carregamento/main.c                CLI carregador.exe (Andre).
+  sicxe.h, sim_real.c, main_cli.c    Integracao com o nucleo e --carga no simulador (Andre).
+  programa.*, main.c, memview.*      Campo Carga (hex) e arrastar .rel na GUI (Vitor).
+  Makefile, compilar.ps1             Alvo carregador.exe e novos testes (Vitor).
+  testes/teste_carregador.c          Testes integrados da matriz da Fase 5 (Yago).
+  testes/teste_cli_carregador.ps1    Testes ponta a ponta e regressao F1-F5 (Yago).
+  exemplos/carregamento/             Exemplo relocavel_simples.asm (Yago).
+  CARREGADOR.md                      Documentacao do carregador (Yago).
+
+Carregar um .rel em outra base:
+  .\montador.exe --relocavel exemplos\carregamento\relocavel_simples.asm simples.rel
+  .\simulador.exe --carga 0200 simples.rel

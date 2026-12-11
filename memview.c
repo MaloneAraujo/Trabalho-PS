@@ -1,10 +1,8 @@
 /*
- * memview.c - painel grafico da memoria (versao inicial, pode ser melhorada na parte 6).
- *
- * Mostra a memoria como uma grade de bytes em hexadecimal:
- *   - celula amarela: byte que mudou no ultimo passo
- *   - contorno azul : byte apontado pelo PC
- *   - bytes zerados aparecem em cinza
+ * memview.c - painel grafico da memoria em hexadecimal:
+ *   - celula amarela      : byte alterado no ultimo passo
+ *   - contorno azul       : byte apontado pelo PC
+ *   - fundo verde-azulado : regiao alocada para o programa carregado
  */
 #include "memview.h"
 
@@ -18,9 +16,12 @@
 #define CEL_W          34
 #define FONTE          18
 
-static uint8_t *copia = NULL; /* memoria antes do ultimo passo */
+static uint8_t *copia = NULL;
 static size_t copia_tam = 0;
 static int tem_copia = 0;
+
+static uint8_t *regiao_ocupada = NULL;
+static size_t regiao_tam = 0;
 
 void memview_antes_do_passo(const Maquina *m) {
     if (copia_tam != m->mem_tam) {
@@ -39,11 +40,30 @@ void memview_esquecer_mudancas(void) {
     tem_copia = 0;
 }
 
+void memview_definir_regiao(const uint8_t *ocupado, size_t tam) {
+    if (!ocupado || tam == 0) {
+        free(regiao_ocupada);
+        regiao_ocupada = NULL;
+        regiao_tam = 0;
+        return;
+    }
+    if (regiao_tam != tam) {
+        free(regiao_ocupada);
+        regiao_ocupada = malloc(tam);
+        regiao_tam = regiao_ocupada ? tam : 0;
+    }
+    if (regiao_ocupada) memcpy(regiao_ocupada, ocupado, tam);
+}
+
 void memview_liberar(void) {
     free(copia);
     copia = NULL;
     copia_tam = 0;
     tem_copia = 0;
+
+    free(regiao_ocupada);
+    regiao_ocupada = NULL;
+    regiao_tam = 0;
 }
 
 int memview_linhas_visiveis(Rectangle area) {
@@ -53,6 +73,8 @@ int memview_linhas_visiveis(Rectangle area) {
 
 void memview_desenhar(const Maquina *m, Rectangle area, uint32_t inicio) {
     const Color fundo = {24, 26, 33, 255};
+    const Color alocado = {34, 58, 72, 255};
+    const Color borda_aloc = {65, 115, 140, 255};
     const Color cinza = {110, 115, 130, 255};
     const Color amarelo = {255, 235, 130, 255};
     const Color azul = {80, 160, 255, 255};
@@ -86,13 +108,21 @@ void memview_desenhar(const Maquina *m, Rectangle area, uint32_t inicio) {
             int x = x0 + COL_ENDERECO_W + c * CEL_W;
             uint8_t v = m->mem[addr];
             int mudou = tem_copia && copia && copia[addr] != v;
+            int ocupado = regiao_ocupada && addr < regiao_tam && regiao_ocupada[addr];
 
-            if (mudou) DrawRectangle(x, y, CEL_W - 2, LINHA_H - 2, amarelo);
-            if (addr == (m->PC & MASK24)) DrawRectangleLines(x, y, CEL_W - 2, LINHA_H - 2, azul);
+            if (mudou) {
+                DrawRectangle(x, y, CEL_W - 2, LINHA_H - 2, amarelo);
+            } else if (ocupado) {
+                DrawRectangle(x, y, CEL_W - 2, LINHA_H - 2, alocado);
+                DrawRectangleLines(x, y, CEL_W - 2, LINHA_H - 2, borda_aloc);
+            }
+            if (addr == (m->PC & MASK24)) {
+                DrawRectangleLines(x, y, CEL_W - 2, LINHA_H - 2, azul);
+            }
 
             char byte[4];
             snprintf(byte, sizeof byte, "%02X", v);
-            Color cor = mudou ? BLACK : (v == 0 ? cinza : WHITE);
+            Color cor = mudou ? BLACK : (v == 0 && !ocupado ? cinza : WHITE);
             DrawText(byte, x + 6, y + 2, FONTE, cor);
         }
     }

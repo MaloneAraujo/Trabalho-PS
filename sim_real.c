@@ -13,8 +13,8 @@
  * para memoria[].
  *
  * Decisoes tomadas aqui (confirmar com o grupo):
- *   - Formato do arquivo de programa: objeto absoluto (registros H, T, E).
- *     Se o arquivo nao comecar com 'H', e copiado como bytes crus a partir do endereco 0.
+ *   - Carga delegada ao subsistema carregamento/: absoluto, binario cru,
+ *     relocavel ou multiplos modulos ligados diretamente na memoria.
  *   - Codigo condicional no SW: bits baixos 1 = menor, 2 = igual, 3 = maior, 0 = nenhum COMP ainda.
  *   - Registrador F (48 bits): os 48 bits de cima de um double IEEE (sinal, 11 de expoente,
  *     36 de fracao). Aproximacao do formato do livro; Aritimetica.c trabalha com double.
@@ -31,9 +31,9 @@
 #include "instrucoes_movimentacao_desvios.h"
 #include "memoria.h"
 #include "sicxe.h"
+#include "carregamento/carregador.h"
 
 #define TAM_MEM       ((uint32_t)sizeof memoria)
-#define MAX_ARQUIVO   65536
 #define SW_CC_MASCARA 0x03u
 
 static uint32_t entrada = 0; /* endereco da primeira instrucao do programa carregado */
@@ -460,97 +460,6 @@ static int executar(const Instrucao *in, char *msg, size_t n) {
     return SIM_ERRO;
 }
 
-/* ---------- carregador de programa ---------- */
-
-static int hex_n(const char *s, int n, uint32_t *saida) {
-    uint32_t v = 0;
-    for (int i = 0; i < n; i++) {
-        char c = s[i];
-        int dig;
-        if (c >= '0' && c <= '9') dig = c - '0';
-        else if (c >= 'A' && c <= 'F') dig = c - 'A' + 10;
-        else if (c >= 'a' && c <= 'f') dig = c - 'a' + 10;
-        else return 0; /* inclui o fim da string, entao nunca le alem dela */
-        v = (v << 4) | (uint32_t)dig;
-    }
-    *saida = v;
-    return 1;
-}
-
-/* Programa objeto do livro: H(nome,inicio,tamanho), T(inicio,tamanho em bytes,dados), E(entrada). */
-static int carregar_objeto(char *buf, uint8_t *imagem, uint32_t *nova_entrada,
-                           char *erro, size_t en) {
-    int numero = 0, tem_h = 0, tem_t = 0, tem_e = 0;
-    uint32_t inicio = 0, tamanho = 0;
-
-    for (char *linha = strtok(buf, "\r\n"); linha != NULL; linha = strtok(NULL, "\r\n")) {
-        numero++;
-        while (*linha == ' ' || *linha == '\t') linha++;
-
-        char *w = linha; /* aceita separadores '^' */
-        for (char *r = linha; *r; r++)
-            if (*r != '^') *w++ = *r;
-        *w = '\0';
-
-        size_t tam = strlen(linha);
-        while (tam && (linha[tam - 1] == ' ' || linha[tam - 1] == '\t')) linha[--tam] = '\0';
-        if (tam == 0) continue;
-        if (tem_e || (!tem_h && linha[0] != 'H')) {
-            snprintf(erro, en, "ordem de registros invalida (linha %d)", numero);
-            return -1;
-        }
-        if (linha[0] == 'H') {
-            if (tem_h || tam != 19 || !hex_n(linha + 7, 6, &inicio) ||
-                !hex_n(linha + 13, 6, &tamanho) || tamanho == 0 ||
-                !operando_valido(inicio, tamanho)) {
-                snprintf(erro, en, "registro H invalido (linha %d)", numero);
-                return -1;
-            }
-            *nova_entrada = inicio;
-            tem_h = 1;
-        } else if (linha[0] == 'T') {
-            uint32_t ini, len;
-            if (tam < 9 || !hex_n(linha + 1, 6, &ini) || !hex_n(linha + 7, 2, &len) ||
-                tam != 9 + 2 * (size_t)len) {
-                snprintf(erro, en, "registro T invalido (linha %d)", numero);
-                return -1;
-            }
-            if (!operando_valido(ini, len) || ini < inicio ||
-                ini > inicio + tamanho || len > inicio + tamanho - ini) {
-                snprintf(erro, en, "programa nao cabe na memoria de %u bytes (linha %d)",
-                         (unsigned)TAM_MEM, numero);
-                return -1;
-            }
-            for (uint32_t i = 0; i < len; i++) {
-                uint32_t b;
-                if (!hex_n(linha + 9 + 2 * i, 2, &b)) {
-                    snprintf(erro, en, "byte invalido no registro T (linha %d)", numero);
-                    return -1;
-                }
-                imagem[ini + i] = (uint8_t)b;
-            }
-            if (len) tem_t = 1;
-        } else if (linha[0] == 'E') {
-            uint32_t e = inicio;
-            if ((tam != 1 && (tam != 7 || !hex_n(linha + 1, 6, &e))) ||
-                e < inicio || e >= inicio + tamanho) {
-                snprintf(erro, en, "registro E invalido (linha %d)", numero);
-                return -1;
-            }
-            *nova_entrada = e;
-            tem_e = 1;
-        } else {
-            snprintf(erro, en, "registro %c nao suportado (linha %d)", linha[0], numero);
-            return -1;
-        }
-    }
-    if (!tem_h || !tem_t || !tem_e) {
-        snprintf(erro, en, "programa objeto incompleto: requer H, T e E");
-        return -1;
-    }
-    return 0;
-}
-
 /* ---------- contrato de sicxe.h ---------- */
 
 Maquina *sim_criar(void) {
@@ -578,7 +487,8 @@ int sim_carregar_imagem(Maquina *m, const uint8_t *imagem, size_t tamanho,
                        uint32_t inicio, char *erro, size_t erro_tam) {
     uint8_t copia[TAM_MEM] = {0};
     if (!m || !imagem || !tamanho || tamanho > TAM_MEM || inicio >= tamanho) {
-        snprintf(erro, erro_tam, "imagem ou endereco de entrada invalido");
+        if (erro && erro_tam)
+            snprintf(erro, erro_tam, "imagem ou endereco de entrada invalido");
         return -1;
     }
     memcpy(copia, imagem, tamanho); /* origem pode ser a propria memoria */
@@ -587,56 +497,58 @@ int sim_carregar_imagem(Maquina *m, const uint8_t *imagem, size_t tamanho,
     entrada = inicio;
     reg_gravar(REG_PC, entrada);
     sincronizar(m);
-    if (erro_tam) erro[0] = '\0';
+    if (erro && erro_tam) erro[0] = '\0';
     return 0;
 }
 
-int sim_carregar(Maquina *m, const char *caminho, char *erro, size_t erro_tam) {
-    FILE *f = fopen(caminho, "rb");
-    if (!f) {
-        snprintf(erro, erro_tam, "nao foi possivel abrir %s", caminho);
+/* A imagem so e entregue ao nucleo depois que o subsistema validou
+ * toda a carga. Uma falha de arquivo, ligacao ou relocacao nao toca no
+ * estado global, nem no endereco usado por sim_reset(). */
+static int carregar_no_nucleo(Maquina *m, const char *const *caminhos,
+                              unsigned quantidade, unsigned endereco_carga,
+                              int varios, char *erro, size_t erro_tam)
+{
+    ResultadoCarga *res;
+    int ok, resultado = -1;
+    if (!m || !caminhos || !quantidade) {
+        if (erro && erro_tam) snprintf(erro, erro_tam, "parametros de carga invalidos");
         return -1;
     }
-    char *buf = malloc(MAX_ARQUIVO + 1);
-    uint8_t *imagem = calloc(TAM_MEM, 1);
-    if (!buf || !imagem) {
-        free(buf);
-        free(imagem);
-        fclose(f);
-        snprintf(erro, erro_tam, "memoria insuficiente");
+    res = calloc(1, sizeof *res);
+    if (!res) {
+        if (erro && erro_tam) snprintf(erro, erro_tam, "memoria insuficiente");
         return -1;
     }
-    size_t lido = fread(buf, 1, MAX_ARQUIVO, f);
-    int falha_leitura = ferror(f);
-    int excedeu_limite = fgetc(f) != EOF;
-    falha_leitura = falha_leitura || ferror(f);
-    fclose(f);
-    buf[lido] = '\0';
-
-    uint32_t nova_entrada = 0;
-    int r = -1;
-    if (falha_leitura || excedeu_limite || lido == 0) {
-        snprintf(erro, erro_tam, "arquivo vazio, muito grande ou com erro de leitura");
-    } else if (buf[0] == 'H') {
-        if (memchr(buf, '\0', lido)) {
-            snprintf(erro, erro_tam, "byte nulo em programa objeto textual");
-        } else {
-            r = carregar_objeto(buf, imagem, &nova_entrada, erro, erro_tam);
-        }
-    } else if (lido > TAM_MEM) {
-        snprintf(erro, erro_tam, "binario excede a memoria de %u bytes", (unsigned)TAM_MEM);
-    } else {
-        memcpy(imagem, buf, lido);
-        r = 0;
+    ok = varios ? carregar_modulos(caminhos, quantidade, endereco_carga, res)
+                : carregar_arquivo(caminhos[0], endereco_carga, res);
+    if (ok) {
+        resultado = sim_carregar_imagem(m, res->imagem, MEM_TAMANHO,
+                                       res->entrada, erro, erro_tam);
+    } else if (erro && erro_tam) {
+        snprintf(erro, erro_tam, "%s", res->erro);
     }
-    free(buf);
+    free(res);
+    return resultado;
+}
 
-    /* So troca o estado quando todo o arquivo foi validado. */
-    if (r == 0) {
-        r = sim_carregar_imagem(m, imagem, TAM_MEM, nova_entrada, erro, erro_tam);
-    }
-    free(imagem);
-    return r == 0 ? 0 : -1;
+int sim_carregar(Maquina *m, const char *caminho, char *erro, size_t erro_tam)
+{
+    return sim_carregar_em(m, caminho, CAR_ENDERECO_AUTO, erro, erro_tam);
+}
+
+int sim_carregar_em(Maquina *m, const char *caminho, unsigned endereco_carga,
+                    char *erro, size_t erro_tam)
+{
+    const char *caminhos[] = {caminho};
+    return carregar_no_nucleo(m, caminhos, 1, endereco_carga, 0, erro, erro_tam);
+}
+
+int sim_carregar_modulos(Maquina *m, const char *const *caminhos,
+                         unsigned quantidade, unsigned endereco_carga,
+                         char *erro, size_t erro_tam)
+{
+    return carregar_no_nucleo(m, caminhos, quantidade, endereco_carga, 1,
+                             erro, erro_tam);
 }
 
 int sim_passo(Maquina *m, char *desc, size_t desc_tam) {

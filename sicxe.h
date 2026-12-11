@@ -33,6 +33,17 @@ void sim_reset(Maquina *m);
  * Retorna 0 em sucesso; em falha preserva o estado anterior e escreve erro. */
 int sim_carregar(Maquina *m, const char *caminho, char *erro, size_t erro_tam);
 
+/* Carga em endereco escolhido (para relocaveis). Absolutos mantem a origem.
+ * Retorno 0/-1 e preservacao de estado iguais a sim_carregar(). */
+int sim_carregar_em(Maquina *m, const char *caminho, unsigned endereco_carga,
+                    char *erro, size_t erro_tam);
+
+/* Liga e carrega 1..32 modulos SICXE-REL-1 sem arquivo intermediario.
+ * Endereco 0xFFFFFFFFu solicita base automatica nas duas novas funcoes. */
+int sim_carregar_modulos(Maquina *m, const char *const *caminhos,
+                         unsigned quantidade, unsigned endereco_carga,
+                         char *erro, size_t erro_tam);
+
 /* Carrega imagem absoluta desde o endereco 0, sem arquivos intermediarios.
  * Valida antes de alterar o estado; zera o restante da memoria e registradores.
  * Permite usar m->mem como origem. Retorno: 0 sucesso, -1 erro. */

@@ -1,24 +1,21 @@
-/*
- * memview.h - ponto de encaixe entre a janela principal (parte 5) e a
- * apresentacao grafica da memoria (parte 6).
- *
- * Quem faz a parte 6 reescreve memview.c mantendo estas funcoes, e a janela
- * principal continua funcionando sem mudar nada.
- */
 #ifndef MEMVIEW_H
 #define MEMVIEW_H
 
+#include <stddef.h>
 #include "raylib.h"
 #include "sicxe.h"
 
 #define MEMVIEW_COLUNAS 16 /* bytes por linha */
 
-/* Chamar ANTES de cada sim_passo: guarda uma copia da memoria para destacar o que mudou. */
+/* Guarda uma copia da memoria antes de cada sim_passo para destacar alteracoes. */
 void memview_antes_do_passo(const Maquina *m);
 
 /* Apaga os destaques de "o que mudou" (ao carregar programa ou resetar). */
 void memview_esquecer_mudancas(void);
 void memview_liberar(void);
+
+/* Define o mapa de bytes ocupados pelo programa carregado (destaque sutil na grade). */
+void memview_definir_regiao(const uint8_t *ocupado, size_t tam);
 
 /* Quantas linhas de MEMVIEW_COLUNAS bytes cabem na area. */
 int memview_linhas_visiveis(Rectangle area);

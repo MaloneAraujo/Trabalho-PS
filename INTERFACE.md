@@ -33,6 +33,19 @@ Tambem e possivel escolher o arquivo por argumento:
 instrucao e a convencao de termino do simulador, nao uma instrucao HALT da arquitetura.
 O log mostra as seis entradas mais recentes; mensagens muito longas ficam recortadas.
 
+## Carga relocavel (Fase 5)
+
+- Campo **Carga (hex)** na barra superior: endereco onde o proximo `.obj`/`.rel`/`.rbm`
+  sera carregado. Objetos absolutos ignoram o campo e usam seus enderecos fixos.
+- Arraste um **.rel** ou **.rbm** para carregar pelo Carregador Relocador na base escolhida.
+- Arraste **varios .rel juntos** para usar o Carregador Ligador (duas passagens, sem `.obj`).
+- O log mostra modo, base, `delta`, numero de relocacoes e PC inicial; a grade de memoria
+  vai para a base carregada e destaca a regiao alocada.
+- Demonstracao sugerida: arraste `simples.rel` (de `exemplos/carregamento/relocavel_simples.asm`)
+  com Carga `0000`, depois `0200` e `0500`; os tres terminam com `A=000008`.
+
+Detalhes em [CARREGADOR.md](CARREGADOR.md).
+
 ## O que foi reaproveitado e alterado
 
 - `main.c`, `memview.c` e `memview.h` vieram do projeto original enviado pelo grupo.
